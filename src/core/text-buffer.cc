@@ -226,11 +226,21 @@ struct TextBuffer::Layer {
 
   uint32_t size() const { return size_; }
 
+  // Clip both ends, then put them in order: `for_each_chunk_in_range` slices
+  // from start to goal, and a goal before the start reads out of bounds.
+  Range clip_and_order(Range range) {
+    Point start = clip_position(range.start).position;
+    Point end = clip_position(range.end).position;
+    if (end < start) std::swap(start, end);
+    return Range{start, end};
+  }
+
   u16string text_in_range(Range range, bool splay = false) {
     u16string result;
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&result](TextSlice slice) {
         result.insert(result.end(), slice.begin(), slice.end());
         return false;
@@ -242,9 +252,10 @@ struct TextBuffer::Layer {
 
   vector<TextSlice> chunks_in_range(Range range) {
     vector<TextSlice> result;
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&result](TextSlice slice) {
         result.push_back(slice);
         return false;

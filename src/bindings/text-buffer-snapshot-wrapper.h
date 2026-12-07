@@ -25,6 +25,11 @@ public:
 
 private:
   void destroy(const Napi::CallbackInfo &info);
+  Napi::Value get_text_in_range(const Napi::CallbackInfo &info);
+  Napi::Value get_text(const Napi::CallbackInfo &info);
+  Napi::Value get_extent(const Napi::CallbackInfo &info);
+  Napi::Value get_line_length(const Napi::CallbackInfo &info);
+  bool check_alive(Napi::Env env);
 
   Napi::ObjectReference js_text_buffer;
   TextBuffer::Snapshot *snapshot;

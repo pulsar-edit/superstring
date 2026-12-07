@@ -13,14 +13,13 @@ optional<Range> RangeWrapper::range_from_js(Napi::Value value) {
 
   Object object = value.As<Object>();
 
+  // `point_from_js` throws on failure, and a second throw while one is
+  // pending is fatal, so stop at the first bad point.
   auto start = PointWrapper::point_from_js(object.Get("start"));
+  if (!start) return optional<Range>{};
   auto end = PointWrapper::point_from_js(object.Get("end"));
-  if (start && end) {
-    return Range{*start, *end};
-  } else {
-    Error::New(env, "Expected an object with 'start' and 'end' properties.").ThrowAsJavaScriptException();
-    return optional<Range>{};
-  }
+  if (!end) return optional<Range>{};
+  return Range{*start, *end};
 }
 
 Value RangeWrapper::from_range(Napi::Env env, Range range) {

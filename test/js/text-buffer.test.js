@@ -1586,6 +1586,173 @@ describe('TextBuffer', () => {
       return Promise.all(promises)
     })
   })
+
+  // The browser (emscripten) build has no snapshots.
+  if (TextBuffer.prototype.getSnapshot) describe('Snapshot', () => {
+    const ORIGINAL = 'abc\ndefghi\r\njk\n\nlmnopq\nrst'
+
+    const sampleRanges = [
+      Range(Point(0, 0), Point(0, 3)),
+      Range(Point(0, 1), Point(1, 2)),
+      Range(Point(1, 3), Point(4, 2)),
+      Range(Point(2, 0), Point(3, 0)),
+      Range(Point(4, 6), Point(5, 3)),
+      Range(Point(0, 0), Point(5, 3)),
+      // Out-of-bounds and reversed.
+      Range(Point(0, 0), Point(100, 100)),
+      Range(Point(1, 50), Point(2, 1)),
+      Range(Point(9, 0), Point(10, 0)),
+      Range(Point(-1, -1), Point(0, 2)),
+      Range(Point(3, 0), Point(1, 2)),
+      Range(Point(0, 3), Point(0, 1)),
+      Range(Point(100, 0), Point(4, 2)),
+    ]
+
+    // Expected values come from an untouched buffer with the same text, so
+    // clipping is compared against `TextBuffer#getTextInRange` itself.
+    function assertMatchesOriginal (snapshot, text) {
+      const reference = new TextBuffer(text)
+      for (const range of sampleRanges) {
+        assert.equal(
+          snapshot.getTextInRange(range),
+          reference.getTextInRange(range),
+          `range ${JSON.stringify(range)}`
+        )
+      }
+      assert.equal(snapshot.getText(), text)
+      assert.deepEqual(snapshot.getExtent(), reference.getExtent())
+      for (let row = 0; row <= reference.getExtent().row + 1; row++) {
+        assert.equal(snapshot.getLineLength(row), reference.lineLengthForRow(row), `row ${row}`)
+      }
+    }
+
+    it('matches the live buffer when fresh', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      for (const range of sampleRanges) {
+        assert.equal(snapshot.getTextInRange(range), buffer.getTextInRange(range))
+      }
+      assertMatchesOriginal(snapshot, ORIGINAL)
+      snapshot.destroy()
+    })
+
+    it('keeps returning the original text after edits to the live buffer', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+
+      const edits = [
+        [Range(Point(0, 0), Point(0, 0)), 'XX'],             // before
+        [Range(Point(1, 2), Point(1, 4)), 'YYY'],            // inside
+        [Range(Point(5, 3), Point(5, 3)), 'tail'],           // after
+        [Range(Point(0, 1), Point(3, 0)), 'a\nb\r\nc\n'],    // multi-line
+        [Range(Point(2, 0), Point(2, 0)), '\n\n\n'],
+      ]
+      for (const [range, text] of edits) {
+        buffer.setTextInRange(range, text)
+        assertMatchesOriginal(snapshot, ORIGINAL)
+      }
+      buffer.setText('')
+      assert.equal(buffer.getText(), '')
+      assertMatchesOriginal(snapshot, ORIGINAL)
+
+      snapshot.destroy()
+    })
+
+    it('gives each of several overlapping snapshots its own version', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const versions = []
+      const snapshots = []
+      const random = Random.create(42)
+
+      for (let i = 0; i < 6; i++) {
+        versions.push(buffer.getText())
+        snapshots.push(buffer.getSnapshot())
+        for (let j = 0; j < 5; j++) {
+          const extent = buffer.getExtent()
+          const start = Point(random(extent.row + 1), random(8))
+          let end = Point(start.row + random(2), random(8))
+          // `setTextInRange` requires an ordered range.
+          if (end.row === start.row && end.column < start.column) end = start
+          buffer.setTextInRange(Range(start, end), random(2) ? 'q\nr' : 'zz')
+        }
+      }
+
+      snapshots.forEach((s, i) => assertMatchesOriginal(s, versions[i]))
+
+      // Destroying some must not disturb the others.
+      snapshots[1].destroy()
+      snapshots[4].destroy()
+      buffer.setText('gone')
+      for (const i of [0, 2, 3, 5]) {
+        assertMatchesOriginal(snapshots[i], versions[i])
+        snapshots[i].destroy()
+      }
+    })
+
+    it('treats reversed ranges like their normalized equivalents', () => {
+      // These used to read out of bounds (a segfault for same-row ranges).
+      const buffer = new TextBuffer(ORIGINAL)
+      buffer.setTextInRange(Range(Point(1, 1), Point(1, 2)), 'EEE')
+      const snapshot = buffer.getSnapshot()
+      buffer.setText('changed')
+      const fresh = new TextBuffer(snapshot.getText())
+      for (const [a, b] of [[Point(0, 3), Point(0, 1)], [Point(3, 0), Point(1, 2)], [Point(1, 4), Point(1, 0)]]) {
+        const expected = fresh.getTextInRange(Range(b, a))
+        assert.equal(fresh.getTextInRange(Range(a, b)), expected)
+        assert.equal(snapshot.getTextInRange(Range(a, b)), expected)
+      }
+      assert.equal(fresh.getTextInRange(Range(Point(0, 3), Point(0, 1))), 'bc')
+      snapshot.destroy()
+    })
+
+    it('throws after destroy() instead of crashing', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      snapshot.destroy()
+      snapshot.destroy() // idempotent
+
+      assert.throws(() => snapshot.getTextInRange(Range(Point(0, 0), Point(0, 1))), /destroyed/)
+      assert.throws(() => snapshot.getText(), /destroyed/)
+      assert.throws(() => snapshot.getExtent(), /destroyed/)
+      assert.throws(() => snapshot.getLineLength(0), /destroyed/)
+    })
+
+    it('rejects bad arguments', () => {
+      const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+      assert.throws(() => snapshot.getTextInRange(), /Expected an object/)
+      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0)}), /Expected an object/)
+      assert.throws(() => snapshot.getLineLength('x'), /row/)
+      snapshot.destroy()
+    })
+
+    it('reads quickly from a large buffer with many pending layers', function () {
+      this.timeout(60000)
+      const line = 'x'.repeat(99) + '\n'
+      const buffer = new TextBuffer(line.repeat(250000)) // ~25MB
+      const snapshots = []
+      const random = Random.create(7)
+      // Interleave snapshots and edits to build up a few hundred layers.
+      for (let i = 0; i < 300; i++) {
+        snapshots.push(buffer.getSnapshot())
+        const row = random(250000)
+        buffer.setTextInRange(Range(Point(row, 3), Point(row, 5)), 'edit\n')
+      }
+      const snapshot = snapshots[0]
+
+      const start = Date.now()
+      let total = 0
+      for (let i = 0; i < 5000; i++) {
+        const row = random(249950)
+        total += snapshot.getTextInRange(Range(Point(row, 0), Point(row + 50, 0))).length
+      }
+      const elapsed = Date.now() - start
+      assert.equal(total, 5000 * 50 * 100)
+      if (process.env.SUPERSTRING_BENCHMARK) {
+        console.log(`      5000 x 5KB snapshot reads: ${elapsed}ms`)
+      }
+      snapshots.forEach(s => s.destroy())
+    })
+  })
 })
 
 function referenceSearch(text, regex) {
