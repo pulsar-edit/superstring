@@ -36,6 +36,7 @@ private:
   Napi::Value get_extent(const Napi::CallbackInfo &info);
   Napi::Value line_length_for_row(const Napi::CallbackInfo &info);
   Napi::Value is_current(const Napi::CallbackInfo &info);
+  Napi::Value get_text_from_character_index(const Napi::CallbackInfo &info);
   bool check_alive(Napi::Env env);
 
   Napi::ObjectReference js_text_buffer;

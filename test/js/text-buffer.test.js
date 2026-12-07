@@ -1587,6 +1587,140 @@ describe('TextBuffer', () => {
     })
   })
 
+  describe('.getTextFromCharacterIndex(index, length)', () => {
+    // Reference behavior on a plain string: start exactly at `index`; take
+    // `length` units, or one more if `length` would split a CRLF or a
+    // surrogate pair; fewer only at the end of the text.
+    const isHigh = c => c >= 0xD800 && c <= 0xDBFF
+    const isLow = c => c >= 0xDC00 && c <= 0xDFFF
+    const splitsPair = (text, end) =>
+      end > 0 && end < text.length && (
+        (text[end - 1] === '\r' && text[end] === '\n') ||
+        (isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end)))
+      )
+    function reference (text, index, length) {
+      if (length < 1 || index >= text.length) return ''
+      index = Math.max(0, index)
+      let end = Math.min(index + length, text.length)
+      if (splitsPair(text, end)) end++
+      return text.slice(index, end)
+    }
+
+    // CRLFs, lone CRs, a CR before a CRLF, surrogate pairs (one right before
+    // a CRLF), and a non-BMP character on its own line.
+    const TEXT = 'ab\r\ncd\re\r\r\nf😀g\r\n🎉\r\n\r\nxyz👍🏽\n\r'
+
+    // Readers to test: the live buffer, with pending edits, and snapshots
+    // of it that must keep reading their own text after later edits.
+    function readers (text) {
+      const buffer = new TextBuffer(text.slice(5) + 'TAIL')
+      // Build `text` through edits so the reads cross patch boundaries,
+      // including a CRLF split across an edit.
+      const keep = buffer.getSnapshot()
+      buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), text.slice(0, 3))
+      buffer.setTextInRange(Range(Point(0, 3), Point(0, 3)), text.slice(3, 5))
+      buffer.setTextInRange(
+        Range(buffer.positionForCharacterIndex(text.length), buffer.getExtent()), ''
+      )
+      keep.destroy()
+      assert.equal(buffer.getText(), text)
+      const result = [['buffer', buffer, () => {}]]
+      if (buffer.getSnapshot) {
+        const snapshot = buffer.getSnapshot()
+        result.push(['snapshot', snapshot, () => {
+          buffer.setTextInRange(Range(Point(0, 1), Point(1, 1)), 'EDIT\r')
+          buffer.setText('gone')
+        }])
+      }
+      return result
+    }
+
+    it('matches the reference for every index and length', () => {
+      for (const [name, reader, editAfter] of readers(TEXT)) {
+        const check = () => {
+          for (let index = -2; index <= TEXT.length + 2; index++) {
+            for (let length = 0; length <= TEXT.length + 2; length++) {
+              assert.equal(
+                reader.getTextFromCharacterIndex(index, length),
+                reference(TEXT, index, length),
+                `${name}: index ${index}, length ${length}`
+              )
+            }
+          }
+        }
+        check()
+        editAfter()
+        if (name === 'snapshot') { check(); reader.destroy() }
+      }
+    })
+
+    it('starts exactly at the index, even between \\r and \\n', () => {
+      const buffer = new TextBuffer('ab\r\ncd')
+      assert.equal(buffer.getTextFromCharacterIndex(3, 10), '\ncd')
+      assert.equal(buffer.getTextFromCharacterIndex(2, 10), '\r\ncd')
+      // Between the halves of a surrogate pair, it starts with the second half.
+      const emoji = new TextBuffer('a😀b')
+      assert.equal(emoji.getTextFromCharacterIndex(2, 10), '\uDE00b')
+    })
+
+    it('includes one extra unit rather than end inside a CRLF or surrogate pair', () => {
+      const buffer = new TextBuffer('ab\r\ncd😀e')
+      assert.equal(buffer.getTextFromCharacterIndex(0, 3), 'ab\r\n')
+      assert.equal(buffer.getTextFromCharacterIndex(2, 1), '\r\n')
+      assert.equal(buffer.getTextFromCharacterIndex(4, 3), 'cd😀')
+      assert.equal(buffer.getTextFromCharacterIndex(6, 1), '😀')
+      assert.equal(buffer.getTextFromCharacterIndex(0, 2), 'ab')
+    })
+
+    it('reproduces the text exactly when read in chunks, as Tree-sitter does', () => {
+      const big = (TEXT + 'line of text\n').repeat(400)
+      for (const [name, reader, editAfter] of readers(big)) {
+        const readAll = (chunk) => {
+          let result = ''
+          let pieces = 0
+          for (;;) {
+            const piece = reader.getTextFromCharacterIndex(result.length, chunk)
+            if (piece === '') break
+            assert.isFalse(splitsPair(big, result.length + piece.length), `${name}: chunk ${chunk}`)
+            result += piece
+            pieces++
+          }
+          assert.equal(result, big, `${name}: chunk ${chunk}`)
+          assert.isTrue(pieces >= Math.floor(big.length / (chunk + 1)), `${name}: chunk ${chunk}: ${pieces} pieces`)
+        }
+        for (const chunk of [1, 2, 3, 7, 5000]) readAll(chunk)
+        editAfter()
+        if (name === 'snapshot') {
+          for (const chunk of [1, 3, 5000]) readAll(chunk)
+          reader.destroy()
+        }
+      }
+    })
+
+    it('returns an empty string at or past the end, and for a length below 1', () => {
+      const buffer = new TextBuffer('abc')
+      assert.equal(buffer.getTextFromCharacterIndex(3, 5), '')
+      assert.equal(buffer.getTextFromCharacterIndex(100, 5), '')
+      assert.equal(buffer.getTextFromCharacterIndex(0, 0), '')
+      assert.equal(buffer.getTextFromCharacterIndex(0, -1), '')
+      assert.equal(buffer.getTextFromCharacterIndex(-5, 2), 'ab')
+      assert.equal(buffer.getTextFromCharacterIndex(1, 2 ** 40), 'bc')
+      assert.equal(new TextBuffer('').getTextFromCharacterIndex(0, 5), '')
+    })
+
+    it('returns undefined for non-number arguments', () => {
+      const buffer = new TextBuffer('abc')
+      assert.isUndefined(buffer.getTextFromCharacterIndex('0', 1))
+      assert.isUndefined(buffer.getTextFromCharacterIndex(0))
+      if (buffer.getSnapshot) {
+        const snapshot = buffer.getSnapshot()
+        assert.isUndefined(snapshot.getTextFromCharacterIndex(0, null))
+        snapshot.destroy()
+        assert.throws(() => snapshot.getTextFromCharacterIndex(0, 1), /destroyed/)
+      }
+    })
+  })
+
   // The browser (emscripten) build has no snapshots.
   if (TextBuffer.prototype.getSnapshot) describe('Snapshot', () => {
     const ORIGINAL = 'abc\ndefghi\r\njk\n\nlmnopq\nrst'

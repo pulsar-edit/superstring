@@ -37,6 +37,7 @@ public:
   std::u16string text();
   uint16_t character_at(Point position) const;
   std::u16string text_in_range(Range range);
+  std::u16string text_from_offset(uint32_t offset, uint32_t length);
   void set_text(std::u16string &&);
   void set_text(const std::u16string &);
   void set_text_in_range(Range old_range, std::u16string &&);
@@ -86,6 +87,7 @@ public:
     std::vector<std::pair<const char16_t *, uint32_t>> primitive_chunks() const;
     std::u16string text() const;
     std::u16string text_in_range(Range) const;
+    std::u16string text_from_offset(uint32_t offset, uint32_t length) const;
     // True while the buffer's text is unchanged since this snapshot was taken:
     // any edit pushes a new top layer above a snapshotted one.
     bool is_current() const;

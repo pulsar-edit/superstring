@@ -236,6 +236,7 @@ void TextBufferWrapper::init(Napi::Env env, Object exports) {
     InstanceMethod<&TextBufferWrapper::get_lines>("getLines", napi_default_method),
     InstanceMethod<&TextBufferWrapper::character_index_for_position>("characterIndexForPosition", napi_default_method),
     InstanceMethod<&TextBufferWrapper::position_for_character_index>("positionForCharacterIndex", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_text_from_character_index>("getTextFromCharacterIndex", napi_default_method),
     InstanceMethod<&TextBufferWrapper::is_modified>("isModified", napi_default_method),
     InstanceMethod<&TextBufferWrapper::load>("load", napi_default_method),
     InstanceMethod<&TextBufferWrapper::base_text_matches_file>("baseTextMatchesFile", napi_default_method),
@@ -415,6 +416,13 @@ Napi::Value TextBufferWrapper::position_for_character_index(const CallbackInfo &
       ));
   }
   return env.Undefined();
+}
+
+Napi::Value TextBufferWrapper::get_text_from_character_index(const CallbackInfo &info) {
+  auto env = info.Env();
+  uint32_t offset, length;
+  if (!text_from_character_index_args(info, offset, length)) return env.Undefined();
+  return string_conversion::string_to_js(env, text_buffer.text_from_offset(offset, length));
 }
 
 static Value encode_ranges(Env env, const vector<Range> &ranges) {
