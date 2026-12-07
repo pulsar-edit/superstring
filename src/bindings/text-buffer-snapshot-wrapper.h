@@ -16,7 +16,13 @@ public:
 
   static Napi::Value new_instance(Napi::Env, Napi::Object, TextBuffer::Snapshot *);
 
+  // Computed on first use; nothing in superstring reads it, and computing it
+  // costs time proportional to the number of pending layers.
   inline const std::vector<std::pair<const char16_t *, uint32_t>> *slices() {
+    if (snapshot && !slices_computed_) {
+      slices_ = snapshot->primitive_chunks();
+      slices_computed_ = true;
+    }
     return &slices_;
   }
 
@@ -25,10 +31,17 @@ public:
 
 private:
   void destroy(const Napi::CallbackInfo &info);
+  Napi::Value get_text_in_range(const Napi::CallbackInfo &info);
+  Napi::Value get_text(const Napi::CallbackInfo &info);
+  Napi::Value get_extent(const Napi::CallbackInfo &info);
+  Napi::Value line_length_for_row(const Napi::CallbackInfo &info);
+  Napi::Value is_current(const Napi::CallbackInfo &info);
+  bool check_alive(Napi::Env env);
 
   Napi::ObjectReference js_text_buffer;
-  TextBuffer::Snapshot *snapshot;
+  TextBuffer::Snapshot *snapshot = nullptr;
   std::vector<std::pair<const char16_t *, uint32_t>> slices_;
+  bool slices_computed_ = false;
 };
 
 #endif // SUPERSTRING_TEXT_BUFFER_SNAPSHOT_WRAPPER_H

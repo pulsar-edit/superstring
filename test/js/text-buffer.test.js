@@ -1586,6 +1586,391 @@ describe('TextBuffer', () => {
       return Promise.all(promises)
     })
   })
+
+  // The browser (emscripten) build has no snapshots.
+  if (TextBuffer.prototype.getSnapshot) describe('Snapshot', () => {
+    const ORIGINAL = 'abc\ndefghi\r\njk\n\nlmnopq\nrst'
+
+    const sampleRanges = [
+      Range(Point(0, 0), Point(0, 3)),
+      Range(Point(0, 1), Point(1, 2)),
+      Range(Point(1, 3), Point(4, 2)),
+      Range(Point(2, 0), Point(3, 0)),
+      Range(Point(4, 6), Point(5, 3)),
+      Range(Point(0, 0), Point(5, 3)),
+      // Out-of-bounds and reversed.
+      Range(Point(0, 0), Point(100, 100)),
+      Range(Point(1, 50), Point(2, 1)),
+      Range(Point(9, 0), Point(10, 0)),
+      Range(Point(-1, -1), Point(0, 2)),
+      Range(Point(3, 0), Point(1, 2)),
+      Range(Point(0, 3), Point(0, 1)),
+      Range(Point(100, 0), Point(4, 2)),
+    ]
+
+    // Expected values come from an untouched buffer with the same text, so
+    // clipping is compared against `TextBuffer#getTextInRange` itself.
+    function assertMatchesOriginal (snapshot, text) {
+      const reference = new TextBuffer(text)
+      for (const range of sampleRanges) {
+        assert.equal(
+          snapshot.getTextInRange(range),
+          reference.getTextInRange(range),
+          `range ${JSON.stringify(range)}`
+        )
+      }
+      assert.equal(snapshot.getText(), text)
+      assert.deepEqual(snapshot.getExtent(), reference.getExtent())
+      for (let row = 0; row <= reference.getExtent().row + 1; row++) {
+        assert.equal(snapshot.lineLengthForRow(row), reference.lineLengthForRow(row), `row ${row}`)
+      }
+    }
+
+    it('matches the live buffer when fresh', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      for (const range of sampleRanges) {
+        assert.equal(snapshot.getTextInRange(range), buffer.getTextInRange(range))
+      }
+      assertMatchesOriginal(snapshot, ORIGINAL)
+      snapshot.destroy()
+    })
+
+    it('keeps returning the original text after edits to the live buffer', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+
+      const edits = [
+        [Range(Point(0, 0), Point(0, 0)), 'XX'],             // before
+        [Range(Point(1, 2), Point(1, 4)), 'YYY'],            // inside
+        [Range(Point(5, 3), Point(5, 3)), 'tail'],           // after
+        [Range(Point(0, 1), Point(3, 0)), 'a\nb\r\nc\n'],    // multi-line
+        [Range(Point(2, 0), Point(2, 0)), '\n\n\n'],
+      ]
+      for (const [range, text] of edits) {
+        buffer.setTextInRange(range, text)
+        assertMatchesOriginal(snapshot, ORIGINAL)
+      }
+      buffer.setText('')
+      assert.equal(buffer.getText(), '')
+      assertMatchesOriginal(snapshot, ORIGINAL)
+
+      snapshot.destroy()
+    })
+
+    it('gives each of several overlapping snapshots its own version', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const versions = []
+      const snapshots = []
+      const random = Random.create(42)
+
+      for (let i = 0; i < 6; i++) {
+        versions.push(buffer.getText())
+        snapshots.push(buffer.getSnapshot())
+        for (let j = 0; j < 5; j++) {
+          const extent = buffer.getExtent()
+          const start = Point(random(extent.row + 1), random(8))
+          let end = Point(start.row + random(2), random(8))
+          // `setTextInRange` requires an ordered range.
+          if (end.row === start.row && end.column < start.column) end = start
+          buffer.setTextInRange(Range(start, end), random(2) ? 'q\nr' : 'zz')
+        }
+      }
+
+      snapshots.forEach((s, i) => assertMatchesOriginal(s, versions[i]))
+
+      // Destroying some must not disturb the others.
+      snapshots[1].destroy()
+      snapshots[4].destroy()
+      buffer.setText('gone')
+      for (const i of [0, 2, 3, 5]) {
+        assertMatchesOriginal(snapshots[i], versions[i])
+        snapshots[i].destroy()
+      }
+    })
+
+    it('treats reversed ranges like their normalized equivalents', () => {
+      // These used to read out of bounds (a segfault for same-row ranges).
+      const buffer = new TextBuffer(ORIGINAL)
+      buffer.setTextInRange(Range(Point(1, 1), Point(1, 2)), 'EEE')
+      const snapshot = buffer.getSnapshot()
+      buffer.setText('changed')
+      const fresh = new TextBuffer(snapshot.getText())
+      for (const [a, b] of [[Point(0, 3), Point(0, 1)], [Point(3, 0), Point(1, 2)], [Point(1, 4), Point(1, 0)]]) {
+        const expected = fresh.getTextInRange(Range(b, a))
+        assert.equal(fresh.getTextInRange(Range(a, b)), expected)
+        assert.equal(snapshot.getTextInRange(Range(a, b)), expected)
+      }
+      assert.equal(fresh.getTextInRange(Range(Point(0, 3), Point(0, 1))), 'bc')
+      snapshot.destroy()
+    })
+
+    it('normalizes reversed ranges in searches on the live buffer and snapshots', async () => {
+      // `findWordsWithSubsequenceInRange` used to abort on these.
+      const buffer = new TextBuffer('abcdef abc\nxyz abd\nab')
+      buffer.setTextInRange(Range(Point(1, 0), Point(1, 0)), 'acb ')
+      const snapshot = buffer.getSnapshot()
+      const pairs = [
+        [Point(0, 5), Point(0, 1)],
+        [Point(1, 6), Point(0, 2)],
+        [Point(2, 2), Point(1, 0)],
+      ]
+      for (const [a, b] of pairs) {
+        const reversed = Range(a, b), forward = Range(b, a)
+        assert.deepEqual(buffer.findAllInRangeSync(/\w/, reversed), buffer.findAllInRangeSync(/\w/, forward))
+        assert.deepEqual(buffer.findInRangeSync(/b/, reversed), buffer.findInRangeSync(/b/, forward))
+        assert.deepEqual(await buffer.findAllInRange(/\w/, reversed), await buffer.findAllInRange(/\w/, forward))
+        assert.deepEqual(
+          await buffer.findWordsWithSubsequenceInRange('ab', '', 10, reversed),
+          await buffer.findWordsWithSubsequenceInRange('ab', '', 10, forward)
+        )
+      }
+      // Sanity check: a reversed range doesn't search the whole buffer.
+      assert.isBelow(buffer.findAllInRangeSync(/\w/, Range(Point(0, 5), Point(0, 1))).length, 5)
+      snapshot.destroy()
+    })
+
+    it('throws after destroy() instead of crashing', () => {
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      snapshot.destroy()
+      snapshot.destroy() // idempotent
+
+      assert.throws(() => snapshot.getTextInRange(Range(Point(0, 0), Point(0, 1))), /destroyed/)
+      assert.throws(() => snapshot.getText(), /destroyed/)
+      assert.throws(() => snapshot.getExtent(), /destroyed/)
+      assert.throws(() => snapshot.lineLengthForRow(0), /destroyed/)
+    })
+
+    // `TextBuffer#destroy` in text-buffer calls `reset('')`. With a snapshot
+    // alive, `reset` must go through `set_text` rather than delete layers.
+    it('survives reset() on the parent buffer', () => {
+      for (const newText of ['', 'something\nelse']) {
+        // A clean buffer, then one with pending edit layers below the snapshot.
+        for (const edited of [false, true]) {
+          const buffer = new TextBuffer(ORIGINAL)
+          let expected = ORIGINAL
+          if (edited) {
+            const earlier = buffer.getSnapshot()
+            buffer.setTextInRange(Range(Point(1, 0), Point(1, 2)), 'ZZ\n')
+            earlier.destroy()
+            expected = buffer.getText()
+          }
+          const snapshot = buffer.getSnapshot()
+
+          buffer.reset(newText)
+          assert.equal(buffer.getText(), newText)
+          assertMatchesOriginal(snapshot, expected)
+
+          buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'more')
+          buffer.reset('')
+          assertMatchesOriginal(snapshot, expected)
+
+          snapshot.destroy()
+          assert.equal(buffer.getText(), '')
+          buffer.setText('after')
+          assert.equal(buffer.getText(), 'after')
+
+          // With no snapshots left, reset takes the layer-deleting path.
+          buffer.reset('fresh\ntext')
+          const later = buffer.getSnapshot()
+          buffer.setText('')
+          assertMatchesOriginal(later, 'fresh\ntext')
+          later.destroy()
+        }
+      }
+    })
+
+    it('survives load() on the parent buffer', async function () {
+      if (!TextBuffer.prototype.load) this.skip()
+      const {path: filePath} = temp.openSync()
+      const content = 'loaded\r\ntext\n'.repeat(5000)
+      fs.writeFileSync(filePath, content)
+
+      const buffer = new TextBuffer(ORIGINAL)
+      const before = buffer.getSnapshot()
+      const loading = buffer.load(filePath)
+      // Taken while the load runs; the loader holds its own snapshot too.
+      const during = buffer.getSnapshot()
+      await loading
+
+      assert.equal(buffer.getText(), content)
+      assertMatchesOriginal(before, ORIGINAL)
+      assertMatchesOriginal(during, ORIGINAL)
+
+      buffer.setText('edited')
+      before.destroy()
+      assertMatchesOriginal(during, ORIGINAL)
+      during.destroy()
+
+      const after = buffer.getSnapshot()
+      await buffer.load(filePath, {force: true}) // the buffer is modified
+      assert.equal(buffer.getText(), content)
+      assertMatchesOriginal(after, 'edited')
+      after.destroy()
+    })
+
+    it('keeps its text across load() without a patch', async () => {
+      const {path: filePath} = temp.openSync()
+      fs.writeFileSync(filePath, 'from\ndisk')
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      await buffer.load(filePath, {patch: false})
+      assert.equal(buffer.getText(), 'from\ndisk')
+      assertMatchesOriginal(snapshot, ORIGINAL)
+      snapshot.destroy()
+    })
+
+    describe('.isCurrent()', () => {
+      const writeTemp = (text) => {
+        const {path: filePath} = temp.openSync()
+        fs.writeFileSync(filePath, text)
+        return filePath
+      }
+
+      it('is true for a fresh snapshot', () => {
+        const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+        assert.isTrue(snapshot.isCurrent())
+        snapshot.destroy()
+      })
+
+      it('becomes false after any mutation, even one that changes nothing', async () => {
+        const mutations = {
+          'setTextInRange': b => b.setTextInRange(Range(Point(0, 1), Point(0, 1)), 'x'),
+          'empty setTextInRange': b => b.setTextInRange(Range(Point(0, 1), Point(0, 1)), ''),
+          'setText': b => b.setText('new'),
+          'setText with the same text': b => b.setText(ORIGINAL),
+          'reset': b => b.reset('new'),
+          "reset('')": b => b.reset(''),
+          'load (patch)': b => b.load(writeTemp('different')),
+          'load (no patch)': b => b.load(writeTemp('different'), {patch: false}),
+          'load (no patch, same text)': b => b.load(writeTemp(ORIGINAL), {patch: false}),
+          'loadSync': b => b.loadSync(writeTemp('different'), 'UTF-8'),
+        }
+        for (const name in mutations) {
+          const buffer = new TextBuffer(ORIGINAL)
+          const snapshot = buffer.getSnapshot()
+          await mutations[name](buffer)
+          assert.isFalse(snapshot.isCurrent(), name)
+          assertMatchesOriginal(snapshot, ORIGINAL)
+          snapshot.destroy()
+        }
+      })
+
+      it('becomes false after deserializeChanges', () => {
+        const source = new TextBuffer(ORIGINAL)
+        source.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'abc')
+        const serialized = source.serializeChanges()
+
+        const buffer = new TextBuffer(ORIGINAL)
+        const snapshot = buffer.getSnapshot()
+        buffer.deserializeChanges(serialized)
+        assert.equal(buffer.getText(), 'abc' + ORIGINAL)
+        assert.isFalse(snapshot.isCurrent())
+        assertMatchesOriginal(snapshot, ORIGINAL)
+        snapshot.destroy()
+      })
+
+      it('stays true across calls that do not change the text', async () => {
+        const buffer = new TextBuffer(ORIGINAL)
+        // An edited buffer, so save() has pending changes to flush.
+        buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'edit ')
+        const snapshot = buffer.getSnapshot()
+        const text = buffer.getText()
+
+        buffer.baseTextDigest()
+        buffer.isModified()
+        buffer.getTextInRange(Range(Point(0, 0), Point(1, 2)))
+        buffer.findSync(/e/)
+        buffer.findAllSync(/e/)
+        await buffer.find(/e/)
+        await buffer.findAll(/e/)
+        buffer.getSnapshot().destroy() // consolidates layers
+        await buffer.save(temp.openSync().path)
+        // Same content on disk, with a patch: the loader only flushes.
+        await buffer.load(writeTemp(text), {force: true})
+        assert.equal(buffer.getText(), text)
+
+        assert.isTrue(snapshot.isCurrent())
+        snapshot.destroy()
+      })
+
+      it('tracks several snapshots independently', () => {
+        const buffer = new TextBuffer(ORIGINAL)
+        const a = buffer.getSnapshot()
+        const b = buffer.getSnapshot()
+        assert.isTrue(a.isCurrent())
+        assert.isTrue(b.isCurrent())
+
+        buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'x')
+        assert.isFalse(a.isCurrent())
+        assert.isFalse(b.isCurrent())
+
+        const c = buffer.getSnapshot()
+        assert.isTrue(c.isCurrent())
+        a.destroy()
+        b.destroy() // consolidation must not disturb c
+        assert.isTrue(c.isCurrent())
+        buffer.setText('y')
+        assert.isFalse(c.isCurrent())
+        c.destroy()
+      })
+
+      it('throws after destroy()', () => {
+        const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+        snapshot.destroy()
+        assert.throws(() => snapshot.isCurrent(), /destroyed/)
+      })
+    })
+
+    it('rejects bad arguments', () => {
+      const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+      const rangeMessage = "Expected an object with 'start' and 'end' properties."
+      const pointMessage = "Expected an object with 'row' and 'column' properties."
+      assert.throws(() => snapshot.getTextInRange(), rangeMessage)
+      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0)}), rangeMessage)
+      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0), end: {row: 1}}), pointMessage)
+      // The live buffer gives the same errors.
+      const buffer = new TextBuffer(ORIGINAL)
+      assert.throws(() => buffer.getTextInRange({start: Point(0, 0)}), rangeMessage)
+      assert.throws(() => buffer.getTextInRange({start: {column: 0}, end: Point(0, 1)}), pointMessage)
+
+      // Like `TextBuffer#lineLengthForRow`, a non-number row gives undefined.
+      for (const row of ['x', undefined, null, {}]) {
+        assert.equal(snapshot.lineLengthForRow(row), undefined)
+        assert.equal(buffer.lineLengthForRow(row), undefined)
+      }
+      snapshot.destroy()
+    })
+
+    it('reads quickly from a large buffer with many pending layers', function () {
+      this.timeout(60000)
+      const line = 'x'.repeat(99) + '\n'
+      const buffer = new TextBuffer(line.repeat(250000)) // ~25MB
+      const snapshots = []
+      const random = Random.create(7)
+      // Interleave snapshots and edits to build up a few hundred layers.
+      for (let i = 0; i < 300; i++) {
+        snapshots.push(buffer.getSnapshot())
+        const row = random(250000)
+        buffer.setTextInRange(Range(Point(row, 3), Point(row, 5)), 'edit\n')
+      }
+      const snapshot = snapshots[0]
+
+      const start = Date.now()
+      let total = 0
+      for (let i = 0; i < 5000; i++) {
+        const row = random(249950)
+        total += snapshot.getTextInRange(Range(Point(row, 0), Point(row + 50, 0))).length
+      }
+      const elapsed = Date.now() - start
+      assert.equal(total, 5000 * 50 * 100)
+      if (process.env.SUPERSTRING_BENCHMARK) {
+        console.log(`      5000 x 5KB snapshot reads: ${elapsed}ms`)
+      }
+      snapshots.forEach(s => s.destroy())
+    })
+  })
 })
 
 function referenceSearch(text, regex) {

@@ -226,11 +226,21 @@ struct TextBuffer::Layer {
 
   uint32_t size() const { return size_; }
 
+  // Clip both ends, then put them in order: `for_each_chunk_in_range` slices
+  // from start to goal, and a goal before the start reads out of bounds.
+  Range clip_and_order(Range range) {
+    Point start = clip_position(range.start).position;
+    Point end = clip_position(range.end).position;
+    if (end < start) std::swap(start, end);
+    return Range{start, end};
+  }
+
   u16string text_in_range(Range range, bool splay = false) {
     u16string result;
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&result](TextSlice slice) {
         result.insert(result.end(), slice.begin(), slice.end());
         return false;
@@ -242,9 +252,10 @@ struct TextBuffer::Layer {
 
   vector<TextSlice> chunks_in_range(Range range) {
     vector<TextSlice> result;
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&result](TextSlice slice) {
         result.push_back(slice);
         return false;
@@ -268,8 +279,7 @@ struct TextBuffer::Layer {
   template <typename Callback>
   void scan_in_range(const Regex &regex, Range range, const Callback &callback, bool splay = false) {
     Regex::MatchData match_data(regex);
-    range.start = clip_position(range.start).position;
-    range.end = clip_position(range.end).position;
+    range = clip_and_order(range);
 
     uint32_t minimum_match_row = range.start.row;
     Range last_match{Point::max(), Point::max()};
@@ -501,9 +511,10 @@ struct TextBuffer::Layer {
     // subsequence.
     std::unordered_map<u16string, vector<Point>> substring_matches;
 
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&] (TextSlice chunk) -> bool {
         for (uint16_t c : chunk) {
           bool is_word_character =
@@ -1051,6 +1062,10 @@ Point TextBuffer::Snapshot::extent() const {
 
 uint32_t TextBuffer::Snapshot::line_length_for_row(uint32_t row) const {
   return layer.clip_position(Point{row, UINT32_MAX}).position.column;
+}
+
+bool TextBuffer::Snapshot::is_current() const {
+  return &layer == buffer.top_layer;
 }
 
 u16string TextBuffer::Snapshot::text_in_range(Range range) const {
