@@ -1717,6 +1717,74 @@ describe('TextBuffer', () => {
       assert.throws(() => snapshot.getLineLength(0), /destroyed/)
     })
 
+    // `TextBuffer#destroy` in text-buffer calls `reset('')`. With a snapshot
+    // alive, `reset` must go through `set_text` rather than delete layers.
+    it('survives reset() on the parent buffer', () => {
+      for (const newText of ['', 'something\nelse']) {
+        // A clean buffer, then one with pending edit layers below the snapshot.
+        for (const edited of [false, true]) {
+          const buffer = new TextBuffer(ORIGINAL)
+          let expected = ORIGINAL
+          if (edited) {
+            const earlier = buffer.getSnapshot()
+            buffer.setTextInRange(Range(Point(1, 0), Point(1, 2)), 'ZZ\n')
+            earlier.destroy()
+            expected = buffer.getText()
+          }
+          const snapshot = buffer.getSnapshot()
+
+          buffer.reset(newText)
+          assert.equal(buffer.getText(), newText)
+          assertMatchesOriginal(snapshot, expected)
+
+          buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'more')
+          buffer.reset('')
+          assertMatchesOriginal(snapshot, expected)
+
+          snapshot.destroy()
+          assert.equal(buffer.getText(), '')
+          buffer.setText('after')
+          assert.equal(buffer.getText(), 'after')
+
+          // With no snapshots left, reset takes the layer-deleting path.
+          buffer.reset('fresh\ntext')
+          const later = buffer.getSnapshot()
+          buffer.setText('')
+          assertMatchesOriginal(later, 'fresh\ntext')
+          later.destroy()
+        }
+      }
+    })
+
+    it('survives load() on the parent buffer', async function () {
+      if (!TextBuffer.prototype.load) this.skip()
+      const {path: filePath} = temp.openSync()
+      const content = 'loaded\r\ntext\n'.repeat(5000)
+      fs.writeFileSync(filePath, content)
+
+      const buffer = new TextBuffer(ORIGINAL)
+      const before = buffer.getSnapshot()
+      const loading = buffer.load(filePath)
+      // Taken while the load runs; the loader holds its own snapshot too.
+      const during = buffer.getSnapshot()
+      await loading
+
+      assert.equal(buffer.getText(), content)
+      assertMatchesOriginal(before, ORIGINAL)
+      assertMatchesOriginal(during, ORIGINAL)
+
+      buffer.setText('edited')
+      before.destroy()
+      assertMatchesOriginal(during, ORIGINAL)
+      during.destroy()
+
+      const after = buffer.getSnapshot()
+      await buffer.load(filePath, {force: true}) // the buffer is modified
+      assert.equal(buffer.getText(), content)
+      assertMatchesOriginal(after, 'edited')
+      after.destroy()
+    })
+
     it('rejects bad arguments', () => {
       const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
       assert.throws(() => snapshot.getTextInRange(), /Expected an object/)
