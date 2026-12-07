@@ -34,7 +34,7 @@ private:
   Napi::Value get_text_in_range(const Napi::CallbackInfo &info);
   Napi::Value get_text(const Napi::CallbackInfo &info);
   Napi::Value get_extent(const Napi::CallbackInfo &info);
-  Napi::Value get_line_length(const Napi::CallbackInfo &info);
+  Napi::Value line_length_for_row(const Napi::CallbackInfo &info);
   Napi::Value is_current(const Napi::CallbackInfo &info);
   bool check_alive(Napi::Env env);
 

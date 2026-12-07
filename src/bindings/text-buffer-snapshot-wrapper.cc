@@ -16,7 +16,7 @@ void TextBufferSnapshotWrapper::init(Napi::Env env) {
     InstanceMethod<&TextBufferSnapshotWrapper::get_text_in_range>("getTextInRange"),
     InstanceMethod<&TextBufferSnapshotWrapper::get_text>("getText"),
     InstanceMethod<&TextBufferSnapshotWrapper::get_extent>("getExtent"),
-    InstanceMethod<&TextBufferSnapshotWrapper::get_line_length>("getLineLength"),
+    InstanceMethod<&TextBufferSnapshotWrapper::line_length_for_row>("lineLengthForRow"),
     InstanceMethod<&TextBufferSnapshotWrapper::is_current>("isCurrent"),
   });
 
@@ -86,15 +86,13 @@ Value TextBufferSnapshotWrapper::is_current(const CallbackInfo &info) {
   return Boolean::New(env, snapshot->is_current());
 }
 
-Value TextBufferSnapshotWrapper::get_line_length(const CallbackInfo &info) {
+// Matches `TextBuffer#lineLengthForRow`: undefined for a non-number row or
+// one past the end.
+Value TextBufferSnapshotWrapper::line_length_for_row(const CallbackInfo &info) {
   auto env = info.Env();
   if (!check_alive(env)) return env.Undefined();
-  if (info.Length() == 0 || !info[0].IsNumber()) {
-    TypeError::New(env, "Expected a row number").ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
+  if (info.Length() == 0 || !info[0].IsNumber()) return env.Undefined();
   uint32_t row = info[0].As<Number>().Uint32Value();
-  // Match `TextBuffer#lineLengthForRow`, which returns undefined past the end.
   if (row > snapshot->extent().row) return env.Undefined();
   return Number::New(env, snapshot->line_length_for_row(row));
 }

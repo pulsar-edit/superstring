@@ -1622,7 +1622,7 @@ describe('TextBuffer', () => {
       assert.equal(snapshot.getText(), text)
       assert.deepEqual(snapshot.getExtent(), reference.getExtent())
       for (let row = 0; row <= reference.getExtent().row + 1; row++) {
-        assert.equal(snapshot.getLineLength(row), reference.lineLengthForRow(row), `row ${row}`)
+        assert.equal(snapshot.lineLengthForRow(row), reference.lineLengthForRow(row), `row ${row}`)
       }
     }
 
@@ -1705,6 +1705,31 @@ describe('TextBuffer', () => {
       snapshot.destroy()
     })
 
+    it('normalizes reversed ranges in searches on the live buffer and snapshots', async () => {
+      // `findWordsWithSubsequenceInRange` used to abort on these.
+      const buffer = new TextBuffer('abcdef abc\nxyz abd\nab')
+      buffer.setTextInRange(Range(Point(1, 0), Point(1, 0)), 'acb ')
+      const snapshot = buffer.getSnapshot()
+      const pairs = [
+        [Point(0, 5), Point(0, 1)],
+        [Point(1, 6), Point(0, 2)],
+        [Point(2, 2), Point(1, 0)],
+      ]
+      for (const [a, b] of pairs) {
+        const reversed = Range(a, b), forward = Range(b, a)
+        assert.deepEqual(buffer.findAllInRangeSync(/\w/, reversed), buffer.findAllInRangeSync(/\w/, forward))
+        assert.deepEqual(buffer.findInRangeSync(/b/, reversed), buffer.findInRangeSync(/b/, forward))
+        assert.deepEqual(await buffer.findAllInRange(/\w/, reversed), await buffer.findAllInRange(/\w/, forward))
+        assert.deepEqual(
+          await buffer.findWordsWithSubsequenceInRange('ab', '', 10, reversed),
+          await buffer.findWordsWithSubsequenceInRange('ab', '', 10, forward)
+        )
+      }
+      // Sanity check: a reversed range doesn't search the whole buffer.
+      assert.isBelow(buffer.findAllInRangeSync(/\w/, Range(Point(0, 5), Point(0, 1))).length, 5)
+      snapshot.destroy()
+    })
+
     it('throws after destroy() instead of crashing', () => {
       const buffer = new TextBuffer(ORIGINAL)
       const snapshot = buffer.getSnapshot()
@@ -1714,7 +1739,7 @@ describe('TextBuffer', () => {
       assert.throws(() => snapshot.getTextInRange(Range(Point(0, 0), Point(0, 1))), /destroyed/)
       assert.throws(() => snapshot.getText(), /destroyed/)
       assert.throws(() => snapshot.getExtent(), /destroyed/)
-      assert.throws(() => snapshot.getLineLength(0), /destroyed/)
+      assert.throws(() => snapshot.lineLengthForRow(0), /destroyed/)
     })
 
     // `TextBuffer#destroy` in text-buffer calls `reset('')`. With a snapshot
@@ -1900,9 +1925,21 @@ describe('TextBuffer', () => {
 
     it('rejects bad arguments', () => {
       const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
-      assert.throws(() => snapshot.getTextInRange(), /Expected an object/)
-      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0)}), /Expected an object/)
-      assert.throws(() => snapshot.getLineLength('x'), /row/)
+      const rangeMessage = "Expected an object with 'start' and 'end' properties."
+      const pointMessage = "Expected an object with 'row' and 'column' properties."
+      assert.throws(() => snapshot.getTextInRange(), rangeMessage)
+      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0)}), rangeMessage)
+      assert.throws(() => snapshot.getTextInRange({start: Point(0, 0), end: {row: 1}}), pointMessage)
+      // The live buffer gives the same errors.
+      const buffer = new TextBuffer(ORIGINAL)
+      assert.throws(() => buffer.getTextInRange({start: Point(0, 0)}), rangeMessage)
+      assert.throws(() => buffer.getTextInRange({start: {column: 0}, end: Point(0, 1)}), pointMessage)
+
+      // Like `TextBuffer#lineLengthForRow`, a non-number row gives undefined.
+      for (const row of ['x', undefined, null, {}]) {
+        assert.equal(snapshot.lineLengthForRow(row), undefined)
+        assert.equal(buffer.lineLengthForRow(row), undefined)
+      }
       snapshot.destroy()
     })
 

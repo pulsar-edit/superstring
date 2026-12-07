@@ -279,8 +279,7 @@ struct TextBuffer::Layer {
   template <typename Callback>
   void scan_in_range(const Regex &regex, Range range, const Callback &callback, bool splay = false) {
     Regex::MatchData match_data(regex);
-    range.start = clip_position(range.start).position;
-    range.end = clip_position(range.end).position;
+    range = clip_and_order(range);
 
     uint32_t minimum_match_row = range.start.row;
     Range last_match{Point::max(), Point::max()};
@@ -512,9 +511,10 @@ struct TextBuffer::Layer {
     // subsequence.
     std::unordered_map<u16string, vector<Point>> substring_matches;
 
+    Range clipped = clip_and_order(range);
     for_each_chunk_in_range(
-      clip_position(range.start).position,
-      clip_position(range.end).position,
+      clipped.start,
+      clipped.end,
       [&] (TextSlice chunk) -> bool {
         for (uint16_t c : chunk) {
           bool is_word_character =
