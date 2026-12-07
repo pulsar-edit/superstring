@@ -1785,6 +1785,119 @@ describe('TextBuffer', () => {
       after.destroy()
     })
 
+    it('keeps its text across load() without a patch', async () => {
+      const {path: filePath} = temp.openSync()
+      fs.writeFileSync(filePath, 'from\ndisk')
+      const buffer = new TextBuffer(ORIGINAL)
+      const snapshot = buffer.getSnapshot()
+      await buffer.load(filePath, {patch: false})
+      assert.equal(buffer.getText(), 'from\ndisk')
+      assertMatchesOriginal(snapshot, ORIGINAL)
+      snapshot.destroy()
+    })
+
+    describe('.isCurrent()', () => {
+      const writeTemp = (text) => {
+        const {path: filePath} = temp.openSync()
+        fs.writeFileSync(filePath, text)
+        return filePath
+      }
+
+      it('is true for a fresh snapshot', () => {
+        const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+        assert.isTrue(snapshot.isCurrent())
+        snapshot.destroy()
+      })
+
+      it('becomes false after any mutation, even one that changes nothing', async () => {
+        const mutations = {
+          'setTextInRange': b => b.setTextInRange(Range(Point(0, 1), Point(0, 1)), 'x'),
+          'empty setTextInRange': b => b.setTextInRange(Range(Point(0, 1), Point(0, 1)), ''),
+          'setText': b => b.setText('new'),
+          'setText with the same text': b => b.setText(ORIGINAL),
+          'reset': b => b.reset('new'),
+          "reset('')": b => b.reset(''),
+          'load (patch)': b => b.load(writeTemp('different')),
+          'load (no patch)': b => b.load(writeTemp('different'), {patch: false}),
+          'load (no patch, same text)': b => b.load(writeTemp(ORIGINAL), {patch: false}),
+          'loadSync': b => b.loadSync(writeTemp('different'), 'UTF-8'),
+        }
+        for (const name in mutations) {
+          const buffer = new TextBuffer(ORIGINAL)
+          const snapshot = buffer.getSnapshot()
+          await mutations[name](buffer)
+          assert.isFalse(snapshot.isCurrent(), name)
+          assertMatchesOriginal(snapshot, ORIGINAL)
+          snapshot.destroy()
+        }
+      })
+
+      it('becomes false after deserializeChanges', () => {
+        const source = new TextBuffer(ORIGINAL)
+        source.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'abc')
+        const serialized = source.serializeChanges()
+
+        const buffer = new TextBuffer(ORIGINAL)
+        const snapshot = buffer.getSnapshot()
+        buffer.deserializeChanges(serialized)
+        assert.equal(buffer.getText(), 'abc' + ORIGINAL)
+        assert.isFalse(snapshot.isCurrent())
+        assertMatchesOriginal(snapshot, ORIGINAL)
+        snapshot.destroy()
+      })
+
+      it('stays true across calls that do not change the text', async () => {
+        const buffer = new TextBuffer(ORIGINAL)
+        // An edited buffer, so save() has pending changes to flush.
+        buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'edit ')
+        const snapshot = buffer.getSnapshot()
+        const text = buffer.getText()
+
+        buffer.baseTextDigest()
+        buffer.isModified()
+        buffer.getTextInRange(Range(Point(0, 0), Point(1, 2)))
+        buffer.findSync(/e/)
+        buffer.findAllSync(/e/)
+        await buffer.find(/e/)
+        await buffer.findAll(/e/)
+        buffer.getSnapshot().destroy() // consolidates layers
+        await buffer.save(temp.openSync().path)
+        // Same content on disk, with a patch: the loader only flushes.
+        await buffer.load(writeTemp(text), {force: true})
+        assert.equal(buffer.getText(), text)
+
+        assert.isTrue(snapshot.isCurrent())
+        snapshot.destroy()
+      })
+
+      it('tracks several snapshots independently', () => {
+        const buffer = new TextBuffer(ORIGINAL)
+        const a = buffer.getSnapshot()
+        const b = buffer.getSnapshot()
+        assert.isTrue(a.isCurrent())
+        assert.isTrue(b.isCurrent())
+
+        buffer.setTextInRange(Range(Point(0, 0), Point(0, 0)), 'x')
+        assert.isFalse(a.isCurrent())
+        assert.isFalse(b.isCurrent())
+
+        const c = buffer.getSnapshot()
+        assert.isTrue(c.isCurrent())
+        a.destroy()
+        b.destroy() // consolidation must not disturb c
+        assert.isTrue(c.isCurrent())
+        buffer.setText('y')
+        assert.isFalse(c.isCurrent())
+        c.destroy()
+      })
+
+      it('throws after destroy()', () => {
+        const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
+        snapshot.destroy()
+        assert.throws(() => snapshot.isCurrent(), /destroyed/)
+      })
+    })
+
     it('rejects bad arguments', () => {
       const snapshot = new TextBuffer(ORIGINAL).getSnapshot()
       assert.throws(() => snapshot.getTextInRange(), /Expected an object/)

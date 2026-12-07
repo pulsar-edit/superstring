@@ -1064,6 +1064,10 @@ uint32_t TextBuffer::Snapshot::line_length_for_row(uint32_t row) const {
   return layer.clip_position(Point{row, UINT32_MAX}).position.column;
 }
 
+bool TextBuffer::Snapshot::is_current() const {
+  return &layer == buffer.top_layer;
+}
+
 u16string TextBuffer::Snapshot::text_in_range(Range range) const {
   return layer.text_in_range(range);
 }
