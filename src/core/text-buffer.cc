@@ -250,6 +250,45 @@ struct TextBuffer::Layer {
     return result;
   }
 
+  // Up to `length` code units starting exactly at `offset`, for consumers that
+  // read by index (e.g. a Tree-sitter input callback). The result never ends
+  // between `\r` and `\n` or between the halves of a surrogate pair: when
+  // `length` units would, it includes one more. It's shorter than `length`
+  // only at the end of the text, and empty only at or past the end.
+  u16string text_from_offset(uint32_t offset, uint32_t length) {
+    if (length == 0 || offset >= size_) return u16string();
+
+    // A Point can't sit between `\r` and `\n`: superstring treats the pair as
+    // one line ending, so an offset there maps back to the `\r`. Read from
+    // that Point and drop the `\r` afterward. (Surrogate pairs need no such
+    // handling: both halves are within a line, and columns count UTF-16 code
+    // units, so a Point can sit between them.)
+    Point start = position_for_offset(offset);
+    uint32_t skip = offset - clip_position(start).offset;
+
+    // Read one unit past `offset + length`, so we can see whether stopping at
+    // `length` would split a pair. If that goal is itself mid-CRLF, its Point
+    // falls back to the `\r`; read through the `\n` instead.
+    uint32_t goal = static_cast<uint32_t>(
+      std::min<uint64_t>(static_cast<uint64_t>(offset) + length + 1, size_)
+    );
+    Point end = position_for_offset(goal);
+    if (clip_position(end).offset < goal) end = position_for_offset(goal + 1);
+
+    u16string result = text_in_range(Range{start, end});
+    result.erase(0, skip);
+
+    if (result.size() > length) {
+      char16_t last = result[length - 1];
+      char16_t next = result[length];
+      bool splits_pair =
+        (last == '\r' && next == '\n') ||
+        (last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF);
+      result.resize(splits_pair ? length + 1 : length);
+    }
+    return result;
+  }
+
   vector<TextSlice> chunks_in_range(Range range) {
     vector<TextSlice> result;
     Range clipped = clip_and_order(range);
@@ -905,6 +944,10 @@ uint16_t TextBuffer::character_at(Point position) const {
   return top_layer->character_at(position);
 }
 
+u16string TextBuffer::text_from_offset(uint32_t offset, uint32_t length) {
+  return top_layer->text_from_offset(offset, length);
+}
+
 u16string TextBuffer::text_in_range(Range range) {
   return top_layer->text_in_range(range, true);
 }
@@ -1062,6 +1105,10 @@ Point TextBuffer::Snapshot::extent() const {
 
 uint32_t TextBuffer::Snapshot::line_length_for_row(uint32_t row) const {
   return layer.clip_position(Point{row, UINT32_MAX}).position.column;
+}
+
+u16string TextBuffer::Snapshot::text_from_offset(uint32_t offset, uint32_t length) const {
+  return layer.text_from_offset(offset, length);
 }
 
 bool TextBuffer::Snapshot::is_current() const {

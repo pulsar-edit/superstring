@@ -18,6 +18,7 @@ void TextBufferSnapshotWrapper::init(Napi::Env env) {
     InstanceMethod<&TextBufferSnapshotWrapper::get_extent>("getExtent"),
     InstanceMethod<&TextBufferSnapshotWrapper::line_length_for_row>("lineLengthForRow"),
     InstanceMethod<&TextBufferSnapshotWrapper::is_current>("isCurrent"),
+    InstanceMethod<&TextBufferSnapshotWrapper::get_text_from_character_index>("getTextFromCharacterIndex"),
   });
 
   data->text_buffer_snapshot_wrapper_constructor = Napi::Persistent(func);
@@ -78,6 +79,14 @@ Value TextBufferSnapshotWrapper::get_extent(const CallbackInfo &info) {
   auto env = info.Env();
   if (!check_alive(env)) return env.Undefined();
   return PointWrapper::from_point(env, snapshot->extent());
+}
+
+Value TextBufferSnapshotWrapper::get_text_from_character_index(const CallbackInfo &info) {
+  auto env = info.Env();
+  if (!check_alive(env)) return env.Undefined();
+  uint32_t offset, length;
+  if (!text_from_character_index_args(info, offset, length)) return env.Undefined();
+  return string_conversion::string_to_js(env, snapshot->text_from_offset(offset, length));
 }
 
 Value TextBufferSnapshotWrapper::is_current(const CallbackInfo &info) {

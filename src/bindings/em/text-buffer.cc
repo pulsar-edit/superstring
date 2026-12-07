@@ -76,6 +76,14 @@ static Point position_for_character_index(TextBuffer &buffer, long index) {
     buffer.position_for_offset(static_cast<uint32_t>(index));
 }
 
+static std::wstring get_text_from_character_index(TextBuffer &buffer, double index, double length) {
+  auto clamp = [](double value) {
+    return static_cast<uint32_t>(std::max(0.0, std::min(value, static_cast<double>(UINT32_MAX))));
+  };
+  u16string text = buffer.text_from_offset(clamp(index), clamp(length));
+  return std::wstring(text.begin(), text.end());
+}
+
 EMSCRIPTEN_BINDINGS(TextBuffer) {
   emscripten::class_<TextBuffer>("TextBuffer")
     .constructor<>()
@@ -95,6 +103,7 @@ EMSCRIPTEN_BINDINGS(TextBuffer) {
     .function("lineForRow", WRAP(&TextBuffer::line_for_row))
     .function("characterIndexForPosition", character_index_for_position)
     .function("positionForCharacterIndex", position_for_character_index)
+    .function("getTextFromCharacterIndex", get_text_from_character_index)
     .function("isModified", WRAP_OVERLOAD(&TextBuffer::is_modified, bool (TextBuffer::*)() const))
     .function("findSync", find_sync)
     .function("findAllSync", find_all_sync)
